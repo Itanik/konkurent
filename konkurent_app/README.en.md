@@ -30,9 +30,12 @@ through the `sidecar.py` bridge.
 ```
 lib/
 ├── main.dart                     ProviderScope + KonkurentApp
-├── models/app_state.dart         AppState, SupplierBlock, Offer, RequestItem, SupplierMeta
+├── models/
+│   ├── app_state.dart            AppState, SupplierBlock, Offer, RequestItem, SupplierMeta
+│   └── recognition_task.dart     RecognitionTask/RecognitionStatus (recognition queue)
 ├── providers/
 │   ├── app_state_provider.dart   Notifier with all table mutations
+│   ├── recognition_queue_provider.dart  recognition queue + QueueInteractions
 │   ├── session_provider.dart     cleanSignatureProvider, isDirtyProvider
 │   ├── services.dart             fileEngineProvider, storageServiceProvider
 │   └── zoom_provider.dart        zoomProvider, tableMetricsProvider
@@ -43,10 +46,13 @@ lib/
 │   ├── format.dart               number formatting and parsing
 │   └── request_items_parse.dart  parsing a pasted item list
 └── ui/
-    ├── app.dart                  AppShell: autosave, drag&drop, open/export
+    ├── app.dart                  AppShell: autosave, drag&drop, open/export,
+    │                             queue dialog decisions (QueueInteractions)
     ├── app_toolbar.dart          AppBar: request name + actions
     ├── constants.dart            grid sizes, meta rows
     ├── zoom_scope.dart           applying zoom to the widget tree
+    ├── recognition/
+    │   └── recognition_queue_panel.dart  recognition queue panel (bottom right)
     ├── comparison_table/         the table: comparison_table, fixed_panel,
     │                             supplier_column, offer_row, editable_cell,
     │                             grid_box, drag_types
@@ -80,6 +86,16 @@ engine out.
 (`getApplicationSupportDirectory()`), debounced 500 ms. Tests use
 `InMemoryStorageService`.
 
+**Recognition queue** — `RecognitionQueueNotifier`
+(`providers/recognition_queue_provider.dart`): sequential file processing via
+`FileEngine`, plus the progress panel state in the bottom-right corner
+(`ui/recognition/recognition_queue_panel.dart`). Dialog decisions (invoice
+merge, session open) arrive through `QueueInteractions`, which AppShell assigns
+to a notifier field; tests use a fake or null (the file is skipped). Transient
+state: never stored in `AppState`/`session.json`. Per-file feedback lives in
+`RecognitionTask.note`, no SnackBars. See SPEC.md ("Recognition queue
+indication") for details.
+
 ---
 
 ## Commands
@@ -103,6 +119,8 @@ flutter build windows --release
 
 - `test/models_test.dart` — serialization and computed fields.
 - `test/app_state_provider_test.dart` — `AppState` mutations.
+- `test/recognition_queue_test.dart` — recognition queue (statuses, OCR,
+  conflicts, cancellation) via `FakeQueueEngine`.
 - `test/format_test.dart` — number formatting/parsing.
 - `test/request_items_parse_test.dart` — parsing a pasted item list.
 - `test/sidecar_roundtrip_test.dart` — real `sidecar.py`: export → import,
@@ -110,8 +128,9 @@ flutter build windows --release
   synthetic scanned PDF (OCR; needs tesseract in PATH, otherwise skipped).
   Skipped when `../.venv` or `sidecar.py` is missing.
 - `integration_test/app_test.dart` — UI: editing, price recalculation, sorting,
-  drag reordering. Engine and storage are replaced with fakes
-  (`FakeFileEngine`, `InMemoryStorageService`).
+  drag reordering, recognition queue panel. Engine and storage are replaced
+  with fakes (`FakeFileEngine` — with `recognizeByPath` and `onRecognize`
+  gates, `InMemoryStorageService`).
 
 ---
 

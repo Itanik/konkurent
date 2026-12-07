@@ -29,9 +29,12 @@ Flutter Desktop (Windows + Linux) редактор конкурентной та
 ```
 lib/
 ├── main.dart                     ProviderScope + KonkurentApp
-├── models/app_state.dart         AppState, SupplierBlock, Offer, RequestItem, SupplierMeta
+├── models/
+│   ├── app_state.dart            AppState, SupplierBlock, Offer, RequestItem, SupplierMeta
+│   └── recognition_task.dart     RecognitionTask/RecognitionStatus (очередь распознавания)
 ├── providers/
 │   ├── app_state_provider.dart   Notifier со всеми мутациями таблицы
+│   ├── recognition_queue_provider.dart  очередь распознавания + QueueInteractions
 │   ├── session_provider.dart     cleanSignatureProvider, isDirtyProvider
 │   ├── services.dart             fileEngineProvider, storageServiceProvider
 │   └── zoom_provider.dart        zoomProvider, tableMetricsProvider
@@ -42,10 +45,13 @@ lib/
 │   ├── format.dart               форматирование и парсинг чисел
 │   └── request_items_parse.dart  разбор вставленного списка позиций
 └── ui/
-    ├── app.dart                  AppShell: автосохранение, drag&drop, open/export
+    ├── app.dart                  AppShell: автосохранение, drag&drop, open/export,
+    │                             диалоговые решения очереди (QueueInteractions)
     ├── app_toolbar.dart          AppBar: имя заявки + действия
     ├── constants.dart            размеры сетки, мета-строки
     ├── zoom_scope.dart           применение масштаба к дереву виджетов
+    ├── recognition/
+    │   └── recognition_queue_panel.dart  панель очереди распознавания (правый низ)
     ├── comparison_table/         таблица: comparison_table, fixed_panel,
     │                             supplier_column, offer_row, editable_cell,
     │                             grid_box, drag_types
@@ -80,6 +86,16 @@ lib/
 (`getApplicationSupportDirectory()`). Запись debounce 500 мс. В тестах
 используется `InMemoryStorageService`.
 
+**Очередь распознавания** — `RecognitionQueueNotifier`
+(`providers/recognition_queue_provider.dart`): последовательная обработка
+файлов через `FileEngine`, состояние панели прогресса в правом нижнем углу
+(`ui/recognition/recognition_queue_panel.dart`). Диалоговые решения (слияние
+счетов, открытие сессии) приходят через `QueueInteractions`, которые AppShell
+присваивает полю нотифаера; в тестах — фейк или null (файл пропускается).
+Transient-состояние: в `AppState`/`session.json` не сохраняется. Пофайловая
+обратная связь — в `RecognitionTask.note`, без SnackBar'ов. Подробности —
+в SPEC.md («Индикация распознавания»).
+
 ---
 
 ## Команды
@@ -103,6 +119,8 @@ flutter build windows --release
 
 - `test/models_test.dart` — сериализация и вычисляемые поля.
 - `test/app_state_provider_test.dart` — мутации `AppState`.
+- `test/recognition_queue_test.dart` — очередь распознавания (статусы, OCR,
+  конфликты, отмена) через `FakeQueueEngine`.
 - `test/format_test.dart` — формат/парсинг чисел.
 - `test/request_items_parse_test.dart` — разбор вставленного списка позиций.
 - `test/sidecar_roundtrip_test.dart` — реальный `sidecar.py`: export → import,
@@ -110,8 +128,9 @@ flutter build windows --release
   отсканированного PDF (OCR; нужен tesseract в PATH, иначе пропуск).
   Пропускается, если нет `../.venv` или `sidecar.py`.
 - `integration_test/app_test.dart` — UI: редактирование, пересчёт цены,
-  сортировка, drag-перестановки. Движок и хранилище подменяются заглушками
-  (`FakeFileEngine`, `InMemoryStorageService`).
+  сортировка, drag-перестановки, панель очереди распознавания. Движок и
+  хранилище подменяются заглушками (`FakeFileEngine` — с `recognizeByPath`
+  и `onRecognize`-гейтами, `InMemoryStorageService`).
 
 ---
 
