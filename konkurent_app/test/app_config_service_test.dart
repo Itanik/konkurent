@@ -54,4 +54,23 @@ void main() {
     expect(await service().legalFormsPath(),
         p.join(tmp.path, 'legal-forms.json'));
   });
+
+  test('tesseractPath: дефолт пуст, из JSON читается', () async {
+    var config = await service().load();
+    expect(config.tesseractPath, '');
+
+    File(p.join(tmp.path, 'app-config.json')).writeAsStringSync(
+        '{"vatRate": 0.2, "tesseractPath": "C:/Tesseract/tesseract.exe"}');
+    config = await service().load();
+    expect(config.tesseractPath, 'C:/Tesseract/tesseract.exe');
+  });
+
+  test('создаваемый app-config.json содержит ключ tesseractPath', () async {
+    await service().load();
+    final saved = jsonDecode(
+            File(p.join(tmp.path, 'app-config.json')).readAsStringSync())
+        as Map<String, dynamic>;
+    expect(saved.containsKey('tesseractPath'), isTrue);
+    expect(saved['tesseractPath'], '');
+  });
 }

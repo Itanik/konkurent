@@ -13,6 +13,7 @@ class AppConfig {
     this.maxSuppliers = 3,
     this.legalForms = defaultLegalForms,
     this.units = const UnitsDict({}),
+    this.tesseractPath = '',
   });
 
   /// Ставка НДС для пересчёта цена ↔ сумма (0.22 = 22 %).
@@ -28,6 +29,12 @@ class AppConfig {
 
   /// Словарь единиц измерения (units.json).
   final UnitsDict units;
+
+  /// Полный путь к tesseract.exe для OCR сканов. Пустая строка — искать
+  /// автоматически (PATH процесса / типовые папки Windows). Задаётся
+  /// пользователем в app-config.json, когда tesseract не в PATH
+  /// (типично для Windows: GUI-процесс получает другой PATH, чем cmd).
+  final String tesseractPath;
 
   static const defaultLegalForms = [
     'Общество с ограниченной ответственностью',
@@ -56,12 +63,16 @@ class AppConfig {
     'КФХ',
   ];
 
-  Map<String, dynamic> toJson() =>
-      {'vatRate': vatRate, 'maxSuppliers': maxSuppliers};
+  Map<String, dynamic> toJson() => {
+        'vatRate': vatRate,
+        'maxSuppliers': maxSuppliers,
+        'tesseractPath': tesseractPath,
+      };
 
   factory AppConfig.fromJson(Map<String, dynamic> json) => AppConfig(
         vatRate: (json['vatRate'] as num?)?.toDouble() ?? 0.22,
         maxSuppliers: (json['maxSuppliers'] as num?)?.toInt() ?? 3,
+        tesseractPath: (json['tesseractPath'] as String?)?.trim() ?? '',
       );
 }
 
@@ -226,6 +237,7 @@ class AppConfigService {
       maxSuppliers: config.maxSuppliers,
       legalForms: forms ?? AppConfig.defaultLegalForms,
       units: units ?? const UnitsDict({}),
+      tesseractPath: config.tesseractPath,
     );
   }
 

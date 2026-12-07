@@ -192,6 +192,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       path,
       legalFormsPath:
           await ref.read(appConfigServiceProvider).legalFormsPath(),
+      tesseractPath: ref.read(appConfigProvider).value?.tesseractPath,
     );
     if (!mounted) return;
     final notifier = ref.read(appStateProvider.notifier);

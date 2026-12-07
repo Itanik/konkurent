@@ -25,7 +25,7 @@ class FakeFileEngine implements FileEngine {
 
   @override
   Future<RecognizeOutcome> recognize(String filePath,
-      {String? legalFormsPath}) async =>
+      {String? legalFormsPath, String? tesseractPath}) async =>
       recognizeResult ?? const RecognizeOutcome(ok: false, error: 'нет');
 
   @override

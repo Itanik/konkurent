@@ -34,7 +34,8 @@ class ExportOutcome {
 /// Абстракция над движком распознавания/экспорта. Реализуется PythonBridge,
 /// в тестах подменяется FakeFileEngine.
 abstract class FileEngine {
-  Future<RecognizeOutcome> recognize(String filePath, {String? legalFormsPath});
+  Future<RecognizeOutcome> recognize(String filePath,
+      {String? legalFormsPath, String? tesseractPath});
 
   Future<ImportOutcome> importFile(String filePath);
 
@@ -161,11 +162,14 @@ class PythonBridge implements FileEngine {
 
   @override
   Future<RecognizeOutcome> recognize(String filePath,
-      {String? legalFormsPath}) async {
+      {String? legalFormsPath, String? tesseractPath}) async {
     try {
       final args = ['--action=recognize', '--file=$filePath'];
       if (legalFormsPath != null) {
         args.add('--legal-forms=$legalFormsPath');
+      }
+      if (tesseractPath != null && tesseractPath.trim().isNotEmpty) {
+        args.add('--tesseract=${tesseractPath.trim()}');
       }
       final result = await _run(args);
       final json = _parseJson(result.stdout as String);
