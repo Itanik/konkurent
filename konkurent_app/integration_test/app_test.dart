@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:konkurent_app/models/app_state.dart';
+import 'package:konkurent_app/models/recognition_task.dart';
 import 'package:konkurent_app/providers/app_state_provider.dart';
+import 'package:konkurent_app/providers/recognition_queue_provider.dart';
 import 'package:konkurent_app/providers/recently_linked_provider.dart';
 import 'package:konkurent_app/providers/services.dart';
 import 'package:konkurent_app/providers/session_provider.dart';
@@ -17,16 +21,34 @@ import 'package:konkurent_app/ui/comparison_table/comparison_table.dart';
 
 /// Движок-заглушка: не запускает Python, отдаёт заданные ответы.
 class FakeFileEngine implements FileEngine {
-  FakeFileEngine({this.recognizeResult, this.importResult, this.exportResult});
+  FakeFileEngine({
+    this.recognizeResult,
+    this.importResult,
+    this.exportResult,
+    this.recognizeByPath,
+    this.onRecognize,
+  });
 
   RecognizeOutcome? recognizeResult;
   ImportOutcome? importResult;
   ExportOutcome? exportResult;
 
+  /// Исход recognize по точному пути (перекрывает [recognizeResult]) —
+  /// для очередей из нескольких файлов с разными ответами.
+  final Map<String, RecognizeOutcome>? recognizeByPath;
+
+  /// Полный контроль над вызовом recognize (гейты через Completer —
+  /// промежуточные состояния очереди).
+  final Future<RecognizeOutcome> Function(String path)? onRecognize;
+
   @override
   Future<RecognizeOutcome> recognize(String filePath,
-      {String? legalFormsPath, String? tesseractPath}) async =>
-      recognizeResult ?? const RecognizeOutcome(ok: false, error: 'нет');
+      {String? legalFormsPath, String? tesseractPath}) async {
+    if (onRecognize != null) return onRecognize!(filePath);
+    return recognizeByPath?[filePath] ??
+        recognizeResult ??
+        const RecognizeOutcome(ok: false, error: 'нет');
+  }
 
   @override
   Future<ImportOutcome> importFile(String filePath) async =>
@@ -259,6 +281,221 @@ void main() {
 
     expect(find.text('Ромашка'), findsWidgets);
     expect(find.text('Болт'), findsWidgets);
+  });
+
+  testWidgets('очередь распознавания: статусы, OCR-метка, итог и закрытие',
+      (tester) async {
+    final engine = FakeFileEngine(recognizeByPath: {
+      '/tmp/a.pdf': RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: 'a',
+          displayName: 'Астра',
+          offers: const [
+            Offer(id: 'a1', itemName: 'Болт', qty: 1, sumWithVat: 100),
+          ],
+        ),
+      ),
+      '/tmp/b.pdf': RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: 'b',
+          displayName: 'Брусника',
+          ocrUsed: true,
+          offers: const [
+            Offer(id: 'b1', itemName: 'Гайка', qty: 2, sumWithVat: 200),
+          ],
+        ),
+      ),
+      '/tmp/c.pdf': const RecognizeOutcome(ok: false, error: 'Бум'),
+    });
+    await pumpApp(tester, engine: engine);
+    final container = containerOf(tester);
+
+    container
+        .read(recognitionQueueProvider.notifier)
+        .enqueue(['/tmp/a.pdf', '/tmp/b.pdf', '/tmp/c.pdf']);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey<String>('recognition.panel')),
+        findsOneWidget);
+    expect(find.text('Готово: 2 из 3, ошибок: 1'), findsOneWidget);
+    expect(find.text('a.pdf'), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle), findsNWidgets(3),
+        reason: 'шапка + два завершённых файла');
+    expect(find.byIcon(Icons.error), findsOneWidget);
+    expect(find.text('OCR'), findsNWidgets(2),
+        reason: 'метка в строке панели + в шапке блока «Брусника»');
+    expect(find.text('Добавлен поставщик: Астра'), findsOneWidget);
+    expect(find.text('Бум'), findsOneWidget);
+    expect(container.read(appStateProvider).suppliers, hasLength(2));
+
+    // Закрытие активно только после завершения — и скрывает содержимое.
+    await tester.tap(find.byKey(const ValueKey<String>('recognition.close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('recognition.close')),
+        findsNothing,
+        reason: 'после закрытия содержимое панели скрыто');
+    expect(container.read(recognitionQueueProvider).dismissed, isTrue);
+  });
+
+  testWidgets('панель сворачивается в чип и разворачивается', (tester) async {
+    final engine = FakeFileEngine(
+      recognizeResult: RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: 'a',
+          displayName: 'Астра',
+          offers: const [
+            Offer(id: 'a1', itemName: 'Болт', qty: 1, sumWithVat: 100),
+          ],
+        ),
+      ),
+    );
+    await pumpApp(tester, engine: engine);
+    final container = containerOf(tester);
+
+    container.read(recognitionQueueProvider.notifier).enqueue(['/tmp/a.pdf']);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey<String>('recognition.collapse')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('recognition.chip')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('recognition.close')),
+        findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey<String>('recognition.chip')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('recognition.close')),
+        findsOneWidget);
+  });
+
+  testWidgets('отмена оставшихся: текущий дорабатывает, остальные отменены',
+      (tester) async {
+    final gate = Completer<void>();
+    final engine = FakeFileEngine(onRecognize: (path) async {
+      if (path == '/tmp/slow.pdf') {
+        await gate.future;
+      }
+      return RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: 's',
+          displayName: 'Астра',
+          offers: const [
+            Offer(id: 's1', itemName: 'Болт', qty: 1, sumWithVat: 100),
+          ],
+        ),
+      );
+    });
+    await pumpApp(tester, engine: engine);
+    final container = containerOf(tester);
+
+    container
+        .read(recognitionQueueProvider.notifier)
+        .enqueue(['/tmp/slow.pdf', '/tmp/b.pdf', '/tmp/c.pdf']);
+    await tester.pump();
+    expect(container.read(recognitionQueueProvider).isRunning, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey<String>('recognition.cancel')));
+    await tester.pump();
+    final tasks = container.read(recognitionQueueProvider).tasks;
+    expect(tasks[0].status, RecognitionStatus.running);
+    expect(tasks[1].status, RecognitionStatus.canceled);
+    expect(tasks[2].status, RecognitionStatus.canceled);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(container.read(recognitionQueueProvider).isFinished, isTrue);
+    expect(find.byIcon(Icons.remove_circle_outline), findsNWidgets(2));
+    expect(container.read(appStateProvider).suppliers, hasLength(1));
+  });
+
+  testWidgets('файлы, добавленные во время работы, обрабатываются следом',
+      (tester) async {
+    final gate = Completer<void>();
+    final engine = FakeFileEngine(onRecognize: (path) async {
+      if (path == '/tmp/slow.pdf') {
+        await gate.future;
+      }
+      return RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: path,
+          displayName: 'Астра',
+          offers: const [
+            Offer(id: 's1', itemName: 'Болт', qty: 1, sumWithVat: 100),
+          ],
+        ),
+      );
+    });
+    await pumpApp(tester, engine: engine);
+    final container = containerOf(tester);
+    final queue = container.read(recognitionQueueProvider.notifier);
+
+    queue.enqueue(['/tmp/slow.pdf']);
+    await tester.pump();
+    queue.enqueue(['/tmp/fast.pdf']);
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(
+      container
+          .read(recognitionQueueProvider)
+          .tasks
+          .map((t) => t.fileName)
+          .toList(),
+      ['slow.pdf', 'fast.pdf'],
+    );
+    expect(container.read(recognitionQueueProvider).isFinished, isTrue);
+    expect(container.read(appStateProvider).suppliers, hasLength(2));
+  });
+
+  testWidgets('конфликт пересечений: диалог решает, очередь ждёт ответа',
+      (tester) async {
+    final engine = FakeFileEngine(recognizeByPath: {
+      '/tmp/new.pdf': RecognizeOutcome(
+        ok: true,
+        supplier: SupplierBlock(
+          id: 'b2',
+          displayName: 'Ромашка',
+          inn: '7707083893',
+          offers: const [
+            Offer(id: 'n1', itemName: 'Болт', qty: 1, sumWithVat: 200),
+          ],
+        ),
+      ),
+    });
+    await pumpApp(tester, engine: engine);
+    final container = containerOf(tester);
+    container.read(appStateProvider.notifier).addSupplier(const SupplierBlock(
+      id: 's1',
+      displayName: 'Ромашка',
+      inn: '7707083893',
+      offers: [Offer(id: 'o1', itemName: 'Болт', qty: 1, sumWithVat: 100)],
+    ));
+    await tester.pumpAndSettle();
+
+    container
+        .read(recognitionQueueProvider.notifier)
+        .enqueue(['/tmp/new.pdf']);
+    // Диалог открывается, пока строка очереди крутится: спиннер не даёт
+    // pumpAndSettle завершиться — ждём диалог покадрово.
+    for (var i = 0;
+        i < 40 && find.text('Отдельным блоком').evaluate().isEmpty;
+        i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Отдельным блоком'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('invoiceMerge.separate')));
+    // Очередь завершилась — анимаций больше нет, можно settle.
+    await tester.pumpAndSettle();
+
+    expect(container.read(appStateProvider).suppliers, hasLength(2));
+    expect(container.read(recognitionQueueProvider).isFinished, isTrue);
+    expect(find.text('Добавлен отдельный блок: Ромашка'), findsOneWidget);
   });
 
   testWidgets('drag предложения меняет порядок внутри блока', (tester) async {

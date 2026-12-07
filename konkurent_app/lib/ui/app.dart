@@ -5,24 +5,22 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
 
 import '../models/app_state.dart';
 import '../providers/app_state_provider.dart';
+import '../providers/recognition_queue_provider.dart';
 import '../providers/services.dart';
 import '../providers/session_provider.dart';
 import '../providers/table_layout_provider.dart';
 import '../providers/zoom_provider.dart';
 import '../services/app_config_service.dart';
-import '../services/python_bridge.dart';
 import '../services/best_offer.dart';
-import '../services/supplier_db.dart';
-import '../ui/constants.dart';
 import 'app_toolbar.dart';
 import 'comparison_table/comparison_table.dart';
 import 'dialogs/invoice_merge_dialog.dart';
 import 'dialogs/new_session_dialog.dart';
 import 'dialogs/session_confirm_dialog.dart';
+import 'recognition/recognition_queue_panel.dart';
 import 'zoom_scope.dart';
 
 const _typeGroups = [
@@ -63,16 +61,19 @@ class _AppShellState extends ConsumerState<AppShell> {
       GlobalKey<ScaffoldMessengerState>();
 
   bool _dragging = false;
-  bool _busy = false;
   Timer? _saveDebounce;
   late final AppLifecycleListener _lifecycle;
-
-  FileEngine get _engine => ref.read(fileEngineProvider);
+  late final RecognitionQueueNotifier _queue;
 
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onExitRequested: _onExitRequested);
+    // Диалоговые решения очереди (слияние счетов / открытие сессии) требуют
+    // контекст — нотифаер получает их через этот шов, а не через Provider
+    // (вложенный ProviderScope создал бы второй экземпляр нотифаера).
+    _queue = ref.read(recognitionQueueProvider.notifier);
+    _queue.interactions = _ShellQueueInteractions(this);
     ref.listenManual(appStateProvider, (previous, next) => _scheduleSave());
     ref.listenManual(zoomProvider,
         (previous, next) => ref.read(storageServiceProvider).saveZoom(next));
@@ -82,6 +83,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   void dispose() {
     _saveDebounce?.cancel();
+    _queue.interactions = null;
     _lifecycle.dispose();
     super.dispose();
   }
@@ -150,162 +152,10 @@ class _AppShellState extends ConsumerState<AppShell> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _handlePaths(List<String> paths) async {
-    if (_busy || paths.isEmpty) return;
-    setState(() => _busy = true);
-    try {
-      for (final path in paths) {
-        await _processPath(path);
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _processPath(String path) async {
-    final ext = p.extension(path).toLowerCase();
-    if (ext == '.xlsx' || ext == '.xls' || ext == '.xlsm') {
-      final outcome = await _engine.importFile(path);
-      if (!mounted) return;
-
-      if (outcome.status == ImportStatus.ok && outcome.state != null) {
-        final choice = await showOpenSessionDialog(context);
-        if (!mounted || choice == OpenSessionChoice.cancel) return;
-        if (choice == OpenSessionChoice.saveThenOpen) {
-          final saved = await _save();
-          if (!saved || !mounted) return;
-        }
-        ref.read(appStateProvider.notifier).replaceState(outcome.state!);
-        _markClean();
-        await ref.read(storageServiceProvider).clear();
-        _snack('Сессия открыта из ${p.basename(path)}');
-        return;
-      }
-      if (outcome.status == ImportStatus.error) {
-        _snack('Ошибка открытия: ${outcome.error}');
-        return;
-      }
-      // foreign → распознаём как прайс-лист
-    }
-
-    final rec = await _engine.recognize(
-      path,
-      legalFormsPath:
-          await ref.read(appConfigServiceProvider).legalFormsPath(),
-      tesseractPath: ref.read(appConfigProvider).value?.tesseractPath,
-    );
-    if (!mounted) return;
-    final notifier = ref.read(appStateProvider.notifier);
-    final db = ref.read(supplierDbProvider);
-    if (rec.ok && rec.supplier != null) {
-      // Нормализуем распознанные единицы по словарю (тн/м.п/… → т/м);
-      // несопоставившиеся остаются как есть и подсвечиваются в сетке.
-      final units =
-          ref.read(appConfigProvider).value?.units ?? const UnitsDict({});
-      var supplier = rec.supplier!.copyWith(
-        offers: [
-          for (final o in rec.supplier!.offers)
-            o.unit.isEmpty ? o : (() {
-                  final n = units.normalize(o.unit);
-                  return n == null ? o : o.copyWith(unit: n);
-                })(),
-        ],
-      );
-
-      // Память поставщиков: знакомый ИНН — автозаполнение пустых мета
-      // последними значениями и названием из БД.
-      if (db != null && supplier.inn != null) {
-        final record = db.getByInn(supplier.inn!);
-        if (record != null) {
-          if (supplier.displayName.isEmpty && record.name.isNotEmpty) {
-            supplier = supplier.copyWith(displayName: record.name);
-          }
-          var meta = supplier.meta;
-          for (final row in kMetaRows) {
-            if (row.key == 'comment') continue;
-            if (meta.value(row.key).isEmpty) {
-              final last = db.lastMeta(supplier.inn!, row.key);
-              if (last != null) meta = meta.copyWithValue(row.key, last);
-            }
-          }
-          supplier = supplier.copyWith(meta: meta);
-        }
-      }
-
-      // Счёт от уже известного поставщика (совпал ИНН)?
-      final existing = supplier.inn == null
-          ? null
-          : ref
-              .read(appStateProvider)
-              .suppliers
-              .where((s) => s.inn == supplier.inn)
-              .firstOrNull;
-      if (existing == null) {
-        notifier.addSupplier(supplier);
-        // Позиционное сопоставление по умолчанию: счета обычно повторяют
-        // порядок заявки. Излишки остаются в зоне без привязки.
-        final linked = notifier.linkOffersPositionally();
-        db?.upsertSupplier(
-            inn: supplier.inn ?? '', name: supplier.displayName);
-        _snack('Добавлен поставщик: '
-            '${supplier.displayName.isEmpty ? p.basename(path) : supplier.displayName}'
-            '${linked > 0 ? ' (сопоставлено позиций: $linked)' : ''}');
-        return;
-      }
-
-      if (notifier.isDuplicateInvoice(existing, supplier)) {
-        _snack('Точный дубль счёта от ${existing.displayName} — пропущен');
-        return;
-      }
-
-      if (!notifier.offersIntersect(existing, supplier)) {
-        // Без пересечений — тихое слияние в тот же блок.
-        notifier.mergeIntoSupplier(targetId: existing.id, incoming: supplier);
-        db?.upsertSupplier(inn: supplier.inn!, name: existing.displayName);
-        _snack('Счёт добавлен к поставщику ${existing.displayName}');
-        return;
-      }
-
-      final choice = await showInvoiceMergeDialog(
-          context,
-          existing.displayName.isEmpty
-              ? p.basename(path)
-              : existing.displayName);
-      if (!mounted || choice == null) return;
-      switch (choice) {
-        case InvoiceMergeChoice.update:
-          notifier.updateSupplierInvoice(
-              targetId: existing.id, incoming: supplier);
-          _snack('Блок ${existing.displayName} обновлён из счёта');
-        case InvoiceMergeChoice.alternative:
-          final base = supplier.displayName.isEmpty
-              ? existing.displayName
-              : supplier.displayName;
-          final apCount = ref
-              .read(appStateProvider)
-              .suppliers
-              .where((s) => s.displayName.startsWith('$base (АП'))
-              .length;
-          final name =
-              apCount == 0 ? '$base (АП)' : '$base (АП ${apCount + 1})';
-          notifier.addSupplier(supplier.copyWith(displayName: name));
-          notifier.linkOffersPositionally();
-          _snack('Альтернативное предложение добавлено: $name');
-        case InvoiceMergeChoice.separate:
-          notifier.addSupplier(supplier);
-          notifier.linkOffersPositionally();
-          _snack('Добавлен отдельный блок: ${supplier.displayName}');
-      }
-      db?.upsertSupplier(inn: supplier.inn ?? '', name: supplier.displayName);
-    } else {
-      _snack('Не удалось распознать ${p.basename(path)}: ${rec.error}');
-    }
-  }
-
   Future<void> _open() async {
-    final file = await openFile(acceptedTypeGroups: _typeGroups);
-    if (file == null) return;
-    await _handlePaths([file.path]);
+    final files = await openFiles(acceptedTypeGroups: _typeGroups);
+    if (files.isEmpty) return;
+    _queue.enqueue(files.map((f) => f.path).toList());
   }
 
   Future<bool> _save() async {
@@ -353,8 +203,9 @@ class _AppShellState extends ConsumerState<AppShell> {
       });
     }
 
-    final outcome =
-        await _engine.export(state, location.path, bestVariants: bestVariants);
+    final outcome = await ref
+        .read(fileEngineProvider)
+        .export(state, location.path, bestVariants: bestVariants);
     if (outcome.ok) {
       _markClean();
       await ref.read(storageServiceProvider).clear();
@@ -392,7 +243,9 @@ class _AppShellState extends ConsumerState<AppShell> {
                 onDragExited: (_) => setState(() => _dragging = false),
                 onDragDone: (details) {
                   setState(() => _dragging = false);
-                  _handlePaths(details.files.map((f) => f.path).toList());
+                  // Очередь принимает файлы и во время работы: они
+                  // обрабатываются по завершении текущих.
+                  _queue.enqueue(details.files.map((f) => f.path).toList());
                 },
                 child: Container(
                   decoration: BoxDecoration(
@@ -408,16 +261,38 @@ class _AppShellState extends ConsumerState<AppShell> {
                 ),
               ),
             ),
-            if (_busy)
-              const Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: LinearProgressIndicator(minHeight: 3),
-              ),
+            const RecognitionQueuePanel(),
           ],
         ),
       ),
     );
+  }
+}
+
+/// Диалоговые решения очереди распознавания: реальные Material-диалоги
+/// поверх состояния AppShell. Вызывается нотифаером очереди во время
+/// обработки файла; очередь в это время стоит и ждёт ответа.
+class _ShellQueueInteractions implements QueueInteractions {
+  _ShellQueueInteractions(this._shell);
+
+  final _AppShellState _shell;
+
+  @override
+  Future<InvoiceMergeChoice?> resolveMerge(String supplierName) {
+    if (!_shell.mounted) return Future.value(null);
+    return showInvoiceMergeDialog(_shell.context, supplierName);
+  }
+
+  @override
+  Future<bool> resolveSessionOpen(String fileName) async {
+    if (!_shell.mounted) return false;
+    final choice = await showOpenSessionDialog(_shell.context);
+    if (!_shell.mounted || choice == OpenSessionChoice.cancel) return false;
+    if (choice == OpenSessionChoice.saveThenOpen) {
+      // Сохранение выполняет AppShell (нужны диалог и провайдеры);
+      // неудача сохранения — файл не открываем.
+      if (!await _shell._save()) return false;
+    }
+    return true;
   }
 }
