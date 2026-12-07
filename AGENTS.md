@@ -61,7 +61,7 @@ prints are redirected to stderr (the bridge parses stdout, so never print JSON t
 stdout elsewhere).
 
 ```bash
-.venv/bin/python3 sidecar.py --action=recognize --file=/abs/invoice.pdf [--legal-forms=/abs/legal-forms.json]
+.venv/bin/python3 sidecar.py --action=recognize --file=/abs/invoice.pdf [--legal-forms=/abs/legal-forms.json] [--tesseract=/abs/tesseract.exe]
 .venv/bin/python3 sidecar.py --action=export --output=/abs/out.xlsx < state.json
 .venv/bin/python3 sidecar.py --action=import --file=/abs/saved.xlsx
 ```
@@ -72,6 +72,8 @@ stdout elsewhere).
   `supplier_extract.py` (legal form + checksums; failure to extract is
   non-fatal — name falls back to the file stem); `ocr: true` marks the scanned
   path (text for requisites comes from OCR, not the text layer).
+  `--tesseract` (from `AppConfig.tesseractPath`) pins the OCR binary —
+  otherwise `find_tesseract` auto-resolves it.
   Errors: `{status: "error", message}`.
 - `export` — takes full `AppState` JSON on stdin, calls `recog.fill_template`.
   Offers may carry `priceDriver: "price"` + `priceWithVat`/`priceWithoutVat`:
@@ -168,7 +170,8 @@ konkurent_app/  Flutter Desktop editor (Riverpod + Material 3).
            lib/services/python_bridge.dart runs sidecar.py and parses JSON.
            lib/services/storage_service.dart persists the session as JSON.
            lib/services/app_config_service.dart loads global settings
-           (app-config.json: vatRate, maxSuppliers; legal-forms.json).
+           (app-config.json: vatRate, maxSuppliers, tesseractPath;
+           legal-forms.json).
            lib/services/supplier_db.dart — SQLite supplier memory by INN
            (meta history last-5, name autocomplete); opened in main(),
            provider is null on failure = features off.
@@ -279,6 +282,17 @@ through the same mechanism — and must be added to the `--add-data` flags in CI
   reads «ООО» as latin «OOO»/«000», and then `supplier_extract` finds no legal
   form and crowns the *buyer* the supplier. Folding goes into the page text
   only — item names keep their letters (latin DIN/HIMTEX stays).
+- **Tesseract is resolved by `find_tesseract`, not PATH alone.** On Windows a
+  GUI process can get a different `PATH` than cmd (per-user tesseract install
+  + app launched as another user/admin, cmd AutoRun hooks like conda, a
+  stripped process environment) — «works in cmd» proves nothing about the
+  app's process tree, and a reboot does not change that. Hence the cascade:
+  explicit `KONKURENT_TESSERACT`/`--tesseract` (sidecar flag ←
+  `AppConfig.tesseractPath`) → `shutil.which` → typical install folders
+  (`Program Files`, `%LOCALAPPDATA%\Programs`), and the error message embeds
+  the process's actual `PATH` for diagnosis. Any new lookup strategy goes
+  into `find_tesseract` only — `_tess_hint` calls it; do NOT re-add
+  `shutil.which("tesseract")` at call sites.
 - **tessdata resolution**: `ocr_recog` prefers `SCRIPT_DIR/tessdata` (repo root
   in dev, `_MEIPASS/tessdata` in a frozen build — the same mechanism as
   config.json) and falls back to the system tessdata, mapping `rus_best`→`rus`
@@ -423,5 +437,8 @@ through the same mechanism — and must be added to the `--add-data` flags in CI
   `sidecar.py` does not fail early on this (stream mode works without it) —
   when PDF recognition fails and Ghostscript is missing, it appends an
   install hint to the error message (`_gs_hint`). Likewise **tesseract** must
-  be on `PATH` for scanned-PDF OCR (`_tess_hint` mirrors the pattern; the
-  Russian models are bundled with the sidecar, only the binary is needed).
+  be locatable for scanned-PDF OCR: `ocr_recog.find_tesseract` resolves it
+  cascade-style (`--tesseract` flag → `KONKURENT_TESSERACT` env var →
+  `shutil.which` → typical Windows install folders), `_tess_hint` reuses it
+  (the Russian models are bundled with the sidecar, only the binary is
+  needed) — see the OCR gotcha below.

@@ -47,10 +47,17 @@
 - **Python 3.13+**
 - **Ghostscript** (`gs` на Linux, `gswin64c` на Windows) — [ghostscript.com](https://ghostscript.com).
   Нужен для распознавания PDF (lattice-режим camelot).
-- **Tesseract** (`tesseract` в PATH, версии 5+) — [tesseract-ocr.github.io](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+- **Tesseract** (версии 5+) — [tesseract-ocr.github.io](https://tesseract-ocr.github.io/tessdoc/Installation.html).
   Нужен для распознавания отсканированных PDF (OCR). Русская модель в сборке
   уже встроена; достаточно самого бинарника (Linux: `pacman -S tesseract`,
   Windows: [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki)).
+  Искать его научились так: флаг `--tesseract` → переменная окружения
+  `KONKURENT_TESSERACT` → `PATH` процесса → типовые папки Windows
+  (`Program Files`, `%LOCALAPPDATA%\Programs`). На Windows надёжнее ставить
+  «для всех пользователей» (попадает в системный PATH); если tesseract
+  установлен, а приложение его всё равно не видит, пропишите полный путь
+  к `tesseract.exe` в `app-config.json` (ключ `tesseractPath`) —
+  см. раздел «Глобальные настройки».
 - Python-зависимости движка (`requirements.txt`).
 
 Linux-сборка Flutter дополнительно требует `clang`, `cmake`, `ninja-build`,
@@ -176,6 +183,25 @@ python sidecar.py --action=import --file=/abs/path/saved.xlsx
 
 ---
 
+## Глобальные настройки
+
+Файлы в каталоге app-support (создаются при первом запуске, редактируются
+вручную):
+
+- `app-config.json` — `vatRate` (ставка НДС), `maxSuppliers`, и
+  `tesseractPath`: полный путь к `tesseract.exe` для OCR сканов. Пустое
+  значение — автопоиск (`PATH` процесса, типовые папки Windows). Нужен,
+  когда tesseract установлен, а приложение его не видит: на Windows
+  GUI-процесс может получить другой `PATH`, чем cmd (типовые причины —
+  установка «только для текущего пользователя» при запуске приложения от
+  другого пользователя/администратора, PATH, который виден только
+  в настроенном cmd). Диагностика в сообщении об ошибке показывает,
+  какой `PATH` процесс видел на самом деле.
+- `legal-forms.json` — список юридических форм для распознавания поставщика.
+- `units.json` — словарь единиц измерения и их алиасов.
+
+---
+
 ## Тесты
 
 ```bash
@@ -226,8 +252,9 @@ git tag v1.1.0 && git push origin v1.1.0
 Сборки **KonkurentApp** из исходников включают sidecar; на целевой машине
 по-прежнему нужен Ghostscript для распознавания PDF. Отсканированные PDF
 (без текстового слоя) распознаются через OCR: русские модели tesseract
-встроены в sidecar, но сам бинарник Tesseract должен быть в `PATH`
-(как и Ghostscript).
+встроены в sidecar, но сам бинарник Tesseract должен быть доступен —
+флаг `--tesseract`, переменная `KONKURENT_TESSERACT`, `PATH` или типовые
+папки Windows. Приложение передаёт `--tesseract` из `app-config.json`.
 
 ---
 

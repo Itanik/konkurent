@@ -41,11 +41,18 @@ editor backed by the Python recognition engine (`recog.py`, `normalizer.py`,
 - **Ghostscript** (`gs` on Linux, `gswin64c` on Windows) —
   [ghostscript.com](https://ghostscript.com). Required for PDF recognition
   (camelot lattice mode).
-- **Tesseract** (`tesseract` in PATH, v5+) —
+- **Tesseract** (v5+) —
   [tesseract-ocr.github.io](https://tesseract-ocr.github.io/tessdoc/Installation.html).
   Required for scanned-PDF recognition (OCR). The Russian model is bundled
   with the app; only the binary is needed (Linux: `pacman -S tesseract`,
   Windows: [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki)).
+  It is located via: the `--tesseract` flag → the `KONKURENT_TESSERACT`
+  environment variable → the process `PATH` → the typical Windows install
+  folders (`Program Files`, `%LOCALAPPDATA%\Programs`). On Windows prefer
+  the "install for all users" option (adds the system `PATH` entry); if
+  Tesseract is installed but the app still cannot find it, put the full
+  path to `tesseract.exe` into `app-config.json` (the `tesseractPath` key) —
+  see "Global settings" below.
 - Python engine dependencies (`requirements.txt`).
 
 The Linux Flutter build additionally needs `clang`, `cmake`, `ninja-build`,
@@ -169,6 +176,23 @@ recognized as a price list.
 
 ---
 
+## Global settings
+
+Files in the app-support directory (created on first launch, edited by hand):
+
+- `app-config.json` — `vatRate`, `maxSuppliers`, and `tesseractPath`: the
+  full path to `tesseract.exe` for scanned-PDF OCR. Empty means auto-discovery
+  (process `PATH`, typical Windows install folders). Use it when Tesseract is
+  installed but the app cannot see it: on Windows a GUI process may get a
+  different `PATH` than cmd (typical causes — a per-user install combined
+  with running the app as another user/administrator, or a `PATH` entry that
+  only a configured cmd sees). The error message includes the `PATH` the
+  process actually had.
+- `legal-forms.json` — legal forms used to recognize the supplier name.
+- `units.json` — units of measure and their aliases.
+
+---
+
 ## Tests
 
 ```bash
@@ -219,8 +243,10 @@ git tag v1.1.0 && git push origin v1.1.0
 **KonkurentApp** builds from CI include the sidecar; Ghostscript is still
 required on the target machine for PDF recognition. Scanned PDFs (no text
 layer) are recognized via OCR: the Russian tesseract models are bundled with
-the sidecar, but the Tesseract binary itself must be in `PATH` (same as
-Ghostscript).
+the sidecar, but the Tesseract binary itself must be locatable — the
+`--tesseract` flag, the `KONKURENT_TESSERACT` variable, the process `PATH`,
+or the typical Windows install folders. The app passes `--tesseract` from
+`app-config.json`.
 
 ---
 

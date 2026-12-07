@@ -84,6 +84,8 @@ class Offer {
 цена хранится, сумма выводится как `цена × кол-во`. Вторая сторона пары всегда
 **выводится** через ставку НДС и не хранится (`displaySum`/`displayPrice`).
 Ставка задаётся в глобальном конфиге (`app-config.json`, по умолчанию 22 %).
+Там же `maxSuppliers` и `tesseractPath` (полный путь к `tesseract.exe`
+для OCR сканов; пусто — автопоиск, см. «Python sidecar» ниже).
 
 У блока поставщика две операции НДС:
 - **Флажок «без НДС»** — смена базиса блока: введённые значения переезжают в
@@ -328,9 +330,11 @@ X/Y»); клик подсвечивает выигравшие суммы и к�
 **Файл**: `sidecar.py` в корне репозитория (обёртка над `recog.py` / `normalizer.py`).
 
 ```bash
-# Распознавание файла (--legal-forms: пользовательский список юрформ)
+# Распознавание файла (--legal-forms: пользовательский список юрформ,
+# --tesseract: путь к tesseract.exe, если он не находится автопоиском)
 python sidecar.py --action=recognize --file=/abs/path/to/file.pdf \
-    --legal-forms=/path/to/legal-forms.json
+    --legal-forms=/path/to/legal-forms.json \
+    --tesseract=/path/to/tesseract.exe
 # stdout:
 {
   "status": "ok",
@@ -360,6 +364,14 @@ PDF без текстового слоя (скан) распознаётся ч�
 tesseract): `ocr: true` в ответе → мост ставит `ocrUsed` на блоке, UI
 показывает метку «OCR» (распознавание могло ошибиться в мелочах — сверяйте
 цифры). При слиянии/обновлении блока `ocrUsed` объединяется по ИЛИ.
+
+**Поиск tesseract** (`ocr_recog.find_tesseract`, порядок): флаг
+`--tesseract` (мост передаёт `AppConfig.tesseractPath`) → переменная
+окружения `KONKURENT_TESSERACT` → `PATH` процесса → типовые папки Windows
+(`Program Files`, `%LOCALAPPDATA%\Programs`). Не нашли — ошибка содержит
+`PATH` процесса: на Windows GUI-процесс может получить другой `PATH`, чем
+cmd (per-user установка + запуск от другого пользователя, AutoRun-хуки
+cmd), и это видно сразу. Флаг перекрывает переменную, переменная — `PATH`.
 
 **Извлечение реквизитов** (`supplier_extract.py`): текст счёта (PDF —
 `playa`, уже в зависимостях; docx — параграфы и таблицы; xlsx — все ячейки;
