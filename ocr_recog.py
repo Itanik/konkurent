@@ -91,10 +91,61 @@ def is_scanned(pdf_path, max_pages=2, min_chars=10):
         return False
 
 
-def _tesseract():
+# Разворачиваются через os.path.expandvars; на Linux/без переменных
+# остаются буквальной строкой и просто не проходят os.path.isfile.
+_TESSERACT_FALLBACKS = (
+    "%ProgramFiles%\\Tesseract-OCR\\tesseract.exe",
+    "%ProgramFiles(x86)%\\Tesseract-OCR\\tesseract.exe",
+    "%ProgramW6432%\\Tesseract-OCR\\tesseract.exe",
+    "%LOCALAPPDATA%\\Programs\\Tesseract-OCR\\tesseract.exe",
+)
+
+
+def find_tesseract():
+    """(путь, причина) — путь к tesseract.exe или почему он не найден.
+
+    Порядок: переменная окружения KONKURENT_TESSERACT (полный путь —
+    помогает, когда каталог tesseract не попал в PATH процесса: на Windows
+    GUI-приложение может получить другой PATH, чем cmd) → PATH → типовые
+    папки установки (установщик UB Mannheim пишет себя в Program Files
+    или %LOCALAPPDATA%\\Programs даже когда в PATH каталог не добавил).
+    """
+    explicit = os.environ.get("KONKURENT_TESSERACT", "").strip().strip('"')
+    if explicit:
+        if os.path.isfile(explicit):
+            return explicit, None
+        return None, (f"переменная окружения KONKURENT_TESSERACT указывает "
+                      f"на несуществующий файл: {explicit}")
     exe = shutil.which("tesseract")
+    if exe:
+        return exe, None
+    for tpl in _TESSERACT_FALLBACKS:
+        candidate = os.path.expandvars(tpl)
+        if os.path.isfile(candidate):
+            return candidate, None
+    return None, _tess_diagnosis()
+
+
+def _tess_diagnosis():
+    """Диагностика «почему не найден»: какой PATH видит этот процесс.
+
+    Пустой PATH — ключевой симптом: так бывает, когда процесс запущен с
+    урезанным окружением (PATH до tesseract есть только в cmd/реестре,
+    а не у дерева процессов приложения).
+    """
+    path = os.environ.get("PATH", "").strip()
+    shown = path if len(path) <= 400 else path[:397] + "..."
+    return ("tesseract не найден ни в PATH процесса, ни в типовых папках "
+            "установки (Program Files, %LOCALAPPDATA%\\Programs). "
+            f"PATH этого процесса: {shown or 'пуст'}. Установите Tesseract "
+            "для всех пользователей или задайте переменную окружения "
+            "KONKURENT_TESSERACT с полным путём к tesseract.exe")
+
+
+def _tesseract():
+    exe, why = find_tesseract()
     if exe is None:
-        raise OcrError("Tesseract не найден в PATH")
+        raise OcrError(why)
     return exe
 
 

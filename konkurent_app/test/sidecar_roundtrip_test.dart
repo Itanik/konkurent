@@ -394,4 +394,69 @@ img.save(r"$pdf", resolution=72.0)
     expect(sup.offers.first.sumWithVat, 500);
     expect(sup.offers[1].sumWithVat, 200);
   });
+
+  test('tesseract резолвится: KONKURENT_TESSERACT → PATH → типовые папки',
+      skip: skipReason, () async {
+    // Windows-специфика: GUI-процесс может получить другой PATH, чем cmd,
+    // поэтому find_tesseract проверяет ещё явную переменную и папки
+    // установки. Сам движок вызываем python-ом — как настоящий sidecar.
+    Future<(String? exe, String? why)> resolve(String mode, String arg) async {
+      final script = '''
+import json, os, sys
+sys.path.insert(0, r"$root")
+from ocr_recog import find_tesseract
+os.environ.pop("KONKURENT_TESSERACT", None)
+mode = sys.argv[1]
+if mode in ("explicit", "invalid"):
+    os.environ["KONKURENT_TESSERACT"] = sys.argv[2]
+elif mode == "nothing":
+    os.environ["PATH"] = ""
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+                "LOCALAPPDATA"):
+        os.environ.pop(var, None)
+print(json.dumps(list(find_tesseract())))
+''';
+      final r = await Process.run(python!, ['-c', script, mode, arg]);
+      expect(r.exitCode, 0, reason: r.stderr.toString());
+      final line = (r.stdout as String)
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.startsWith('['))
+          .last;
+      final decoded = jsonDecode(line) as List;
+      return (decoded[0] as String?, decoded[1] as String?);
+    }
+
+    final tmp = Directory.systemTemp.createTempSync('konkurent_tess');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+
+    // Явная переменная перекрывает всё (файл существует — содержимое не важно).
+    final fake = File(p.join(tmp.path, 'tesseract.exe'))..writeAsStringSync('#');
+    var (exe, why) = await resolve('explicit', fake.path);
+    expect(exe, fake.path, reason: 'KONKURENT_TESSERACT должен побеждать');
+    expect(why, isNull);
+
+    // Явная переменная с несуществующим файлом — громкая диагностика,
+    // а не молчаливый откат к PATH.
+    (exe, why) = await resolve('invalid', p.join(tmp.path, 'no', 'such.exe'));
+    expect(exe, isNull);
+    expect(why, contains('KONKURENT_TESSERACT'));
+
+    // Ничего не задано и PATH пуст → null + диагноз с PATH процесса
+    // (детерминировано на любой машине: типовые папки отключены).
+    (exe, why) = await resolve('nothing', '');
+    expect(exe, isNull);
+    expect(why, contains('PATH'));
+    expect(why, contains('KONKURENT_TESSERACT'));
+
+    // Дефолтный резолв: нашёлся → живой путь к tesseract; не нашёлся →
+    // диагноз (например, Windows CI без tesseract).
+    (exe, why) = await resolve('default', '');
+    if (exe != null) {
+      expect(File(exe).existsSync(), isTrue, reason: exe);
+      expect(exe, contains('tesseract'));
+    } else {
+      expect(why, contains('PATH'));
+    }
+  });
 }

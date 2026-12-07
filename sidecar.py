@@ -9,6 +9,10 @@ Usage:
     python sidecar.py --action=recognize --file=/abs/path/to/invoice.pdf
     python sidecar.py --action=export --output=/abs/path/to/out.xlsx   < state.json
     python sidecar.py --action=import --file=/abs/path/to/saved.xlsx
+
+Tesseract для OCR отсканированных PDF ищется по порядку: флаг --tesseract,
+переменная окружения KONKURENT_TESSERACT, PATH процесса, типовые папки
+установки Windows (Program Files, %LOCALAPPDATA%\\Programs).
 """
 
 import os
@@ -88,10 +92,19 @@ def _gs_hint(path):
 
 def _tess_hint():
     # OCR отсканированных документов идёт через системный tesseract (как
-    # Ghostscript для lattice) — подсказываем, если его нет в PATH.
-    if shutil.which("tesseract") is None:
-        return ("; для распознавания отсканированных документов нужен Tesseract"
-                " (tesseract не найден в PATH) — см. README")
+    # Ghostscript для lattice) — подсказываем, если он не нашёлся. Диагностику
+    # (PATH процесса, KONKURENT_TESSERACT) собирает ocr_recog.find_tesseract.
+    try:
+        from ocr_recog import find_tesseract
+    except ImportError:
+        if shutil.which("tesseract") is None:
+            return ("; для распознавания отсканированных документов нужен "
+                    "Tesseract (tesseract не найден в PATH) — см. README")
+        return ""
+    exe, why = find_tesseract()
+    if exe is None:
+        return ("; для распознавания отсканированных документов нужен "
+                f"Tesseract — {why}; см. README")
     return ""
 
 
@@ -157,8 +170,9 @@ def _tables_for(path):
             try:
                 tables, ocr_text = ocr_recog.extract_with_ocr(path)
             except ocr_recog.OcrError as e:
-                _fail(f"Не удалось распознать отсканированный документ: {e}"
-                      + _tess_hint())
+                # В сообщении уже вся диагностика (find_tesseract) — второй
+                # _tess_hint дублировал бы её.
+                _fail(f"Не удалось распознать отсканированный документ: {e}")
             return tables, ocr_text
         import recog
         return recog.extract_with_camelot(path), None
@@ -503,7 +517,15 @@ def main():
     parser.add_argument("--legal-forms",
                         help="JSON-файл со списком юридических форм для "
                              "распознавания названия поставщика")
+    parser.add_argument("--tesseract",
+                        help="полный путь к tesseract.exe, если он не в PATH "
+                             "(иначе берётся KONKURENT_TESSERACT/PATH/типовые "
+                             "папки установки)")
     args = parser.parse_args()
+
+    if args.tesseract:
+        # Единый шов с ocr_recog.find_tesseract: флаг перекрывает окружение.
+        os.environ["KONKURENT_TESSERACT"] = args.tesseract
 
     try:
         if args.action == "recognize":
