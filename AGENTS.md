@@ -426,6 +426,36 @@ through the same mechanism — and must be added to the `--add-data` flags in CI
   columns → sum last, data from row 5) are hardcoded in TWO places: here
   and in `build_comparison_xlsx`. Changing `config.json` columns means
   updating both (plus the engine's own block math).
+- **Recognition queue: loop lives in the notifier, dialogs via a plain field.**
+  The sequential file loop + panel state live in `RecognitionQueueNotifier`
+  (`lib/providers/recognition_queue_provider.dart`), moved out of
+  `_AppShellState` (per-file SnackBars are gone — feedback is
+  `RecognitionTask.note` shown in the panel, bottom-right). Dialog decisions
+  (`QueueInteractions`: invoice merge / session open) are assigned to
+  `notifier.interactions` in AppShell's initState — do NOT turn this into a
+  Provider overridden by a nested `ProviderScope`: a nested scope creates a
+  second notifier instance next to the root one and the running loop would
+  silently read the wrong one. The queue is transient (never in
+  `AppState`/`session.json`). `enqueue` while the queue runs appends (the old
+  `_busy` drop-ignoring is gone); `cancelPending` never kills the running
+  sidecar. Tests: drive it via
+  `container.read(recognitionQueueProvider.notifier).enqueue(...)` (the real
+  path, no drag&drop emulation); `FakeFileEngine` in `integration_test` has
+  `recognizeByPath` (outcome per path) and `onRecognize` (Completer gates for
+  intermediate states); the running-row spinner animates forever — use
+  `tester.pump()` while the queue runs and `pumpAndSettle` only after it
+  finishes.
+- **A non-positioned child collapses the body Stack.** The app body is
+  `Stack([Positioned.fill(DropTarget(table)), RecognitionQueuePanel])`. A
+  Stack sizes itself to its biggest NON-positioned child when one exists, and
+  to `constraints.biggest` when all children are positioned — so the panel
+  must ALWAYS return `Positioned` (visibility handled by an inner
+  `SizedBox.shrink`). The first version returned a bare `SizedBox.shrink()`
+  when idle: the whole table collapsed to 0×0 — widgets stayed findable
+  (`find.text` passes, state mutations work) but nothing rendered or received
+  pointer events. Symptom signature: toolbar taps fine, table taps/drags/
+  keyboard dead, integration failures en masse, hit-test chain shows
+  Overlay/Material but no table render objects.
 
 ## Docs
 
