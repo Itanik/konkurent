@@ -212,6 +212,9 @@ flutter test integration_test -d linux     # UI-тесты (открывают �
 
 # headless-прогон движка по папке с PDF → конкурент <папка>.xlsx
 .venv/bin/python3 recog.py /путь/к/папке
+
+# OCR произвольного документа (не счёта): только текст, PDF или картинка
+.venv/bin/python3 ocr_recog.py --text /путь/к/документу.pdf
 ```
 
 ---

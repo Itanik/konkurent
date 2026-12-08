@@ -21,6 +21,10 @@
 
 Второй результат — накопленный текст страниц: sidecar передаёт его в
 supplier_extract для реквизитов (у image-only PDF playa текста не даёт).
+
+CLI: `python3 ocr_recog.py <счёт.pdf>` — таблицы + текст (как их видит
+sidecar); `python3 ocr_recog.py --text <файл>` — только текст произвольного
+документа (PDF или картинка), без инвойсной постобработки (ocr_text).
 """
 
 import os
@@ -34,6 +38,10 @@ import pandas as pd
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 RENDER_SCALE = 4.0      # 96 DPI скан → ~4x апскейл для tesseract
+# Картинки (PNG/JPG/TIFF) в текстовом режиме масштабируются к этой длинной
+# стороне = высота A4 (842 pt) после RENDER_SCALE — та же геометрия, на
+# которую настроен инвойсный путь. Пересчитывается от RENDER_SCALE.
+IMAGE_TARGET_PX = round(842 * RENDER_SCALE)
 TESS_LANG = "rus+eng"   # eng нужен: латиница в названиях (DIN, HIMTEX...)
 NAME_LANG = "rus_best+eng_best"  # best-модели снимают неоднозначность глифов
 NAME_UPSCALE = 2        # best-моделям нужно более высокое разрешение
@@ -175,6 +183,32 @@ def _render_pages(pdf_path, scale):
     import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(pdf_path)
     return [page.render(scale=scale, grayscale=True).to_pil() for page in doc]
+
+
+def _load_pages(path, scale=None):
+    """[PIL-страницы] для ocr_text: PDF рендерится pypdfium2 (как в
+    инвойсном пути), картинка (PIL: PNG/JPG/TIFF…) читается напрямую.
+
+    Картинка масштабируется к длинной стороне IMAGE_TARGET_PX: tesseract
+    увереннее читает крупные глифы, а множитель зажат в [1, RENDER_SCALE],
+    чтобы не раздувать и без того большие фото. Многостраничные TIFF
+    читаются по кадрам. Явный scale перекрывает авторасчёт.
+    """
+    from PIL import Image
+    if path.lower().endswith(".pdf"):
+        return _render_pages(path, scale if scale is not None else RENDER_SCALE)
+    img = Image.open(path)
+    pages = []
+    for i in range(getattr(img, "n_frames", 1)):
+        img.seek(i)
+        page = img.convert("L")
+        factor = scale if scale is not None else min(
+            RENDER_SCALE, max(1.0, IMAGE_TARGET_PX / max(page.size)))
+        if factor != 1.0:
+            page = page.resize((round(page.width * factor),
+                                round(page.height * factor)), Image.LANCZOS)
+        pages.append(page)
+    return pages
 
 
 def _ocr_words(pil, lang=TESS_LANG, psm=TESS_PSM, extra=()):
@@ -661,11 +695,43 @@ def extract_with_ocr(pdf_path, scale=RENDER_SCALE, lang=TESS_LANG, psm=TESS_PSM)
     return result, "\n".join(texts)
 
 
+def ocr_text(path, scale=None):
+    """Текст документа (PDF или картинка) — текстовый режим CLI `--text`.
+
+    Тот же полный проход tesseract (psm 4), что даёт «ТЕКСТ СТРАНИЦ» в
+    инвойсном пути, но без инвойсной постобработки: нет свёртки гомоглифов
+    (настоящая латиница не превращается в кириллицу), нет поиска таблиц,
+    «хвосты» («итого», «к оплате»…) не отрезаются.
+    """
+    return "\n".join(_page_text(_ocr_words(pil))
+                     for pil in _load_pages(path, scale))
+
+
 if __name__ == "__main__":
-    import sys
-    tables, text = extract_with_ocr(sys.argv[1])
-    print("=== ТЕКСТ СТРАНИЦ ===")
-    print(text)
-    for i, t in enumerate(tables):
-        print(f"=== ТАБЛИЦА {i + 1} ({len(t.df)} строк) ===")
-        print(t.df.to_string(index=False, header=False))
+    import argparse
+
+    ap = argparse.ArgumentParser(
+        description="OCR счёта (таблицы позиций) или произвольного "
+                    "документа (--text)")
+    ap.add_argument("file", help="PDF (оба режима) или картинка PNG/JPG/"
+                                 "TIFF (только --text)")
+    ap.add_argument("--text", action="store_true",
+                    help="только текст страниц: без инвойсных таблиц, "
+                         "без свёртки латинских гомоглифов")
+    ap.add_argument("--scale", type=float,
+                    help="масштаб рендера/апскейла (по умолчанию: PDF — "
+                         f"{RENDER_SCALE:g}, картинка — до длинной стороны "
+                         f"{IMAGE_TARGET_PX}px)")
+    args = ap.parse_args()
+    if args.text:
+        print(ocr_text(args.file, scale=args.scale))
+    else:
+        if not args.file.lower().endswith(".pdf"):
+            ap.error("без --text вход — только PDF (для картинок нужен --text)")
+        tables, text = extract_with_ocr(args.file,
+                                        scale=args.scale or RENDER_SCALE)
+        print("=== ТЕКСТ СТРАНИЦ ===")
+        print(text)
+        for i, t in enumerate(tables):
+            print(f"=== ТАБЛИЦА {i + 1} ({len(t.df)} строк) ===")
+            print(t.df.to_string(index=False, header=False))

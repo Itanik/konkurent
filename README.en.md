@@ -203,6 +203,9 @@ flutter test integration_test -d linux     # UI tests (open a window)
 
 # headless engine run over a folder of PDFs → конкурент <folder>.xlsx
 .venv/bin/python3 recog.py /path/to/folder
+
+# OCR of an arbitrary document (not an invoice): text only, PDF or image
+.venv/bin/python3 ocr_recog.py --text /path/to/document.pdf
 ```
 
 ---
