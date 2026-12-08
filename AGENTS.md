@@ -161,7 +161,8 @@ supplier_extract.py  supplier identity from invoice text: legal-form name,
 ocr_recog.py  OCR of image-only PDFs: pypdfium2 render -> cv2 line masks ->
            multi-pass tesseract (full page / header band / per-column strips /
            per-cell units+names) -> DataFrame via the sidecar._Table contract;
-           also produces the page text for supplier_extract.
+           also produces the page text for supplier_extract. `--text` runs it
+           as a text-only CLI for arbitrary PDFs/images (no invoice logic).
 config.json    single source of truth for the output table layout
 sidecar.py  argparse CLI wrapping the above for Flutter (recognize/export/import).
            `import camelot` is lazy so export/import work without the PDF stack.
@@ -300,6 +301,16 @@ through the same mechanism — and must be added to the `--add-data` flags in CI
   gitignored; CI downloads the four models and bundles them via
   `--add-data "tessdata:tessdata"` — anything adding a new model must update
   build.yml AND the manual pyinstaller line in this file.
+- **`--text` CLI mode is a separate entry, not the invoice path.**
+  `ocr_text`/`_load_pages` deliberately skip the homoglyph fold, the table
+  grid and the tail-band cut (arbitrary documents, not invoices); the default
+  no-flag mode rejects non-PDF input. Images (PNG/JPG/TIFF) are auto-fitted
+  to `IMAGE_TARGET_PX` = A4 long side after `RENDER_SCALE` (factor clamped to
+  `[1, RENDER_SCALE]`) — the constant is derived from `RENDER_SCALE`, so
+  retuning one retunes both. Test gotcha: in a mixed Cyrillic/latin line
+  tesseract itself reads some latin words as Cyrillic («EXPORT» → «ЕХРОКТ»)
+  even with the fold off — latin guard words must be picked empirically
+  (METRO/OTK stay latin in the ocr_text_cli_test fixture).
 
 ## Gotchas in the Flutter app (`konkurent_app/`)
 
